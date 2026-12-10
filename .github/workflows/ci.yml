@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+
+  integration:
+    # the MCP server and the evaluation (scripted mock model, no API key, no cost) against fhir-terminology-service
+    runs-on: ubuntu-24.04
+    env:
+      FHIR_TX_URL: http://localhost:8080/fhir
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: yasssssssserrr/fhir-terminology-service
+          ref: d54f9e75340cf706d86e800827b5c34848b17f7d # main as of 2026-12-10
+          path: tx
+          persist-credentials: false
+      - run: docker compose up -d --build
+        working-directory: tx
+      - name: Wait for the terminology server
+        run: timeout 120 sh -c 'until curl -sf "$FHIR_TX_URL/metadata" > /dev/null; do sleep 2; done'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run coverage
+      - run: npm run eval
+        env:
+          EVAL_MODEL: mock
+      - run: cat eval/results/mock.md >> "$GITHUB_STEP_SUMMARY"
+      - if: failure()
+        run: docker compose logs
+        working-directory: tx

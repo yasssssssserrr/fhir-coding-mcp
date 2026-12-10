@@ -1,0 +1,7 @@
+{"system":"icd","year":"2026","chapters":{},"groups":[],"codes":[
+{"code":"O80","level":3,"terminal":true,"chapter":"15","group":"O80","title":"Synthetischer Testeintrag","usage301":"P","sex":"W","sexError":"K","ageMin":"j012","ageMax":"j055","ageError":"K"},
+{"code":"N18.9","level":4,"terminal":true,"chapter":"14","group":"N17","title":"Synthetischer Testeintrag","usage301":"P"},
+{"code":"N18","level":3,"terminal":false,"chapter":"14","group":"N17","title":"Synthetischer Testeintrag","usage301":"V"},
+{"code":"G63.2","level":4,"terminal":true,"chapter":"06","group":"G60","title":"Synthetischer Testeintrag","usage301":"O"},
+{"code":"E11.40","level":5,"terminal":true,"chapter":"04","group":"E10","title":"Synthetischer Testeintrag","usage301":"P"}
+]}

@@ -8,7 +8,10 @@
     "outDir": "dist",
     "rootDir": "src",
     "declaration": false,
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    "rewriteRelativeImportExtensions": true,
+    "noUncheckedIndexedAccess": true,
+    "verbatimModuleSyntax": true
   },
   "include": ["src"],
   "exclude": ["src/**/*.test.ts"]
