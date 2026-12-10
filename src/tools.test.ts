@@ -39,6 +39,7 @@ const routes: Record<string, [number, unknown] | ((res: import("node:http").Serv
       },
     ),
   ],
+  [`/fhir/ConceptMap/$translate?code=X&system=${LOINC}`]: [200, params({ name: "result", valueBoolean: false }, { name: "match", part: [{ name: "equivalence", valueCode: "unmatched" }] })],
   [`/fhir/ConceptMap/$translate?code=1&reverse=true&system=${LOINC}`]: [200, params({ name: "result", valueBoolean: false }, { name: "message", valueString: "No mapping found" })],
   [`/fhir/ValueSet/$expand?count=2&filter=Stadium&offset=0&url=${VS}`]: [
     200,
@@ -136,6 +137,9 @@ test("translate_code: matches name their ConceptMap; no match is result false", 
   });
   const none = await call("translate_code", { system: LOINC, code: "1", reverse: true });
   expect(none.data).toEqual({ result: false, message: "No mapping found", matches: [] });
+  const unmatched = await call("translate_code", { system: LOINC, code: "X" });
+  expect(unmatched.isError).toBe(false);
+  expect(unmatched.data.matches).toEqual([{ equivalence: "unmatched" }]);
 });
 
 test("expand_valueset: a page of concepts with versions; unknown is found false; 422 is an error result", async () => {
@@ -167,7 +171,8 @@ test("input validation rejects bad arguments before any request is sent", async 
 
 test("backend failures are error results that tell the model not to answer with an unchecked code", async () => {
   const call = await connect();
-  for (const system of ["https://example.org/broken", "https://example.org/html", "https://example.org/redirect"]) {
+  // "nobase": the search answers a 404 OperationOutcome, as a server does when FHIR_TX_URL misses the FHIR base path
+  for (const system of ["https://example.org/broken", "https://example.org/html", "https://example.org/redirect", "https://example.org/nobase"]) {
     const r = await call("lookup_code", { system, code: "1" });
     expect(r.isError, system).toBe(true);
     expect(r.text).toContain("do not answer with an unchecked code");

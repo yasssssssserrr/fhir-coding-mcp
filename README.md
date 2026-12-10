@@ -90,8 +90,9 @@ claude mcp add fhir-coding --env FHIR_TX_URL=http://localhost:8080/fhir -- node 
 
 | Category | Meaning |
 |---|---|
-| exact | the expected code in the expected system |
-| malformed | not a well-formed code: ICD-10-GM format, LOINC check digit, or an unknown system |
+| exact | the expected code in the expected system (ICD-10-GM compared without dot and marks, so `U07.1!` counts) |
+| other code system | a system URL other than the expected one, including other URLs for the same terminology; not counted as invalid |
+| malformed | not a well-formed code: ICD-10-GM format or LOINC check digit |
 | not codable | a well-formed ICD-10-GM code that is not a terminal code of the BfArM 2026 catalogue (invented, or too unspecific); needs `KODIER_CHECK_DATA` |
 | other code from the sample | a real code the service holds, but the wrong one |
 | outside the sample | well-formed and not in the service. For ICD-10-GM with the catalogue this is a real code; for LOINC its existence cannot be checked without a LOINC release |

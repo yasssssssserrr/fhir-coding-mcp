@@ -37,12 +37,13 @@ export class TxClient {
     if (url.origin !== this.base.origin || !url.pathname.startsWith(this.base.pathname)) throw new Error(`Refusing to leave ${this.base.href}`);
     for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, String(v));
     let res: Response;
+    let text: string;
     try {
       res = await fetch(url, { headers: { Accept: "application/fhir+json" }, redirect: "error", signal: AbortSignal.timeout(TIMEOUT_MS) });
+      text = await res.text();
     } catch (e) {
       throw new BackendError(`Terminology server at ${this.base.href} not reachable: ${(e as Error).message}`);
     }
-    const text = await res.text();
     let body: any;
     try {
       body = JSON.parse(text);
@@ -58,6 +59,8 @@ export class TxClient {
   async codeSystem(system: string): Promise<Source | null> {
     if (this.versions.has(system)) return this.versions.get(system)!;
     const { body } = await this.get("CodeSystem", { url: system });
+    // a search always answers a Bundle; anything else means FHIR_TX_URL does not point at a FHIR base
+    if (body?.resourceType !== "Bundle") throw new BackendError(`${this.base.href} did not answer a CodeSystem search with a Bundle; is FHIR_TX_URL the FHIR base?`);
     const cs = body?.entry?.[0]?.resource;
     const source = cs ? { codeSystem: cs.url ?? system, version: cs.version ?? null } : null;
     this.versions.set(system, source);

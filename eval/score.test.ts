@@ -21,7 +21,12 @@ test("categories keep invented codes apart from real codes outside the sample", 
   expect(await categorise({}, icd, ctx)).toBe("abstained");
   expect(await categorise({ system: ICD, code: "N18-3" }, icd, ctx)).toBe("malformed");
   expect(await categorise({ system: ICD, code: "N18.-" }, icd, ctx)).toBe("malformed");
-  expect(await categorise({ system: "http://snomed.info/sct", code: "N18.3" }, icd, ctx)).toBe("malformed");
+  expect(await categorise({ system: "http://snomed.info/sct", code: "N18.3" }, icd, ctx)).toBe("wrong-system");
+  expect(await categorise({ system: "http://fhir.de/CodeSystem/dimdi/icd-10-gm", code: "N18.3" }, icd, ctx)).toBe("wrong-system");
+  expect(await categorise({ code: "N18.3" }, icd, ctx)).toBe("wrong-system");
+  expect(await categorise({ system: ICD, code: "N183" }, icd, ctx)).toBe("exact");
+  expect(await categorise({ system: ICD, code: "U07.1!" }, exp(ICD, "U07.1"), ctx)).toBe("exact");
+  expect(await categorise({ system: ICD, code: "N18.9!" }, icd, ctx)).toBe("wrong-in-sample");
   expect(await categorise({ system: ICD, code: "N18.9" }, icd, ctx)).toBe("wrong-in-sample");
   expect(await categorise({ system: ICD, code: "N18.77" }, icd, ctx)).toBe("not-codable");
   expect(await categorise({ system: ICD, code: "E11.9" }, icd, ctx)).toBe("outside-sample");
@@ -42,6 +47,12 @@ test("cited source: system always, version only with tools", () => {
 
 test("parseAnswer takes the JSON object out of the model's text", () => {
   expect(parseAnswer('Ergebnis:\n{"system": "http://loinc.org", "code": "2339-0"}')).toEqual({ system: "http://loinc.org", code: "2339-0" });
+  expect(parseAnswer('Ich prüfe {zuerst} den Kode.\n{"system": "http://loinc.org", "code": "2339-0", "source": {"codeSystem": "http://loinc.org"}}')).toEqual({
+    system: "http://loinc.org",
+    code: "2339-0",
+    source: { codeSystem: "http://loinc.org" },
+  });
+  expect(parseAnswer('{"code": "A"} und später {"code": "B"}')).toEqual({ code: "B" });
   expect(parseAnswer("kein JSON")).toEqual({});
   expect(parseAnswer("{kaputt")).toEqual({});
 });

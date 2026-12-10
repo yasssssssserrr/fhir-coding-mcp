@@ -74,7 +74,7 @@ export function registerTerminologyTools(server: McpServer, tx: TxClient) {
         result: z.boolean(),
         message: z.string().optional(),
         matches: z.array(
-          z.object({ equivalence: z.string().optional(), system: z.string(), code: z.string(), display: z.string().optional(), conceptMap: z.string(), comment: z.string().optional() }),
+          z.object({ equivalence: z.string().optional(), system: z.string().optional(), code: z.string().optional(), display: z.string().optional(), conceptMap: z.string().optional(), comment: z.string().optional() }),
         ),
       }),
       annotations: READ_ONLY,

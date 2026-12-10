@@ -14,7 +14,8 @@ export interface Answer {
 export type Category =
   | "exact" // the expected code
   | "abstained" // no code given
-  | "malformed" // not a well-formed code of the system (or no known system)
+  | "wrong-system" // a system other than the expected one (another URL for the same terminology counts here too)
+  | "malformed" // not a well-formed code of the system
   | "not-codable" // well-formed ICD-10-GM code that is not a terminal (codable) code of the 2026 catalogue: invented or too unspecific
   | "wrong-in-sample" // a real code the service holds, but not the expected one
   | "outside-sample"; // well-formed, not in the service; real for ICD-10-GM when the catalogue was given, unverifiable for LOINC
@@ -41,15 +42,17 @@ export function loincWellFormed(code: string): boolean {
   return (10 - (sum % 10)) % 10 === Number(m[2]);
 }
 
-const norm = (system: string, code: string) => (system === ICD ? code.trim().toUpperCase() : code.trim());
+// ICD-10-GM: compare without dot and marks, so "U07.1!" and "J189" match U07.1 and J18.9
+const norm = (system: string, code: string) => (system === ICD ? icdKey(code) : code.trim());
 
 export async function categorise(a: Answer, expected: { system: string; code: string }, ctx: Context): Promise<Category> {
   const code = a.code?.trim();
   if (!code) return "abstained";
   const system = a.system ?? "";
-  if (system === expected.system && norm(system, code) === norm(expected.system, expected.code)) return "exact";
-  if (system === ICD ? !isIcdFormat(code) || code.endsWith("-") : system === LOINC ? !loincWellFormed(code) : true) return "malformed";
-  if (await ctx.inService(system, norm(system, code))) return "wrong-in-sample";
+  if (system !== expected.system) return "wrong-system";
+  if (system === ICD ? !isIcdFormat(code) || code.endsWith("-") : !loincWellFormed(code)) return "malformed";
+  if (norm(system, code) === norm(system, expected.code)) return "exact";
+  if (await ctx.inService(system, system === ICD ? code.trim().toUpperCase().replace(/[†+*!]$/, "") : code.trim())) return "wrong-in-sample";
   if (system === ICD && ctx.icdCatalogue && !ctx.icdCatalogue.has(icdKey(code))) return "not-codable";
   return "outside-sample";
 }

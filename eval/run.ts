@@ -56,15 +56,20 @@ function anthropicModel(name: string, apiKey: string): Model {
   };
 }
 
-/** The last JSON object in the model's final text, or {} when there is none. */
+/** The last JSON object with a "code" or "system" key in the model's final text, or {} when there is none. */
 export function parseAnswer(text: string): Answer {
-  const m = text.match(/\{[\s\S]*\}/);
-  if (!m) return {};
-  try {
-    return JSON.parse(m[0]);
-  } catch {
-    return {};
+  for (let start = text.lastIndexOf("{"); start >= 0; start = text.lastIndexOf("{", start - 1)) {
+    for (let end = text.lastIndexOf("}"); end > start; end = text.lastIndexOf("}", end - 1)) {
+      try {
+        const o = JSON.parse(text.slice(start, end + 1));
+        if (o && typeof o === "object" && ("code" in o || "system" in o)) return o;
+      } catch {
+        // not this span
+      }
+    }
+    if (start === 0) break;
   }
+  return {};
 }
 
 interface Run {
@@ -174,6 +179,7 @@ export function summarise(rows: { withTools: boolean; category: Category; source
       notCodable: pct(count("not-codable")),
       outside: pct(count("outside-sample")),
       wrong: pct(count("wrong-in-sample")),
+      wrongSystem: pct(count("wrong-system")),
       abstained: pct(count("abstained")),
       source: `${r.filter((x) => x.sourceCorrect === true).length} of ${r.filter((x) => x.sourceCorrect !== null).length} answers with a code`,
       toolCalls: String(r.reduce((s, x) => s + x.toolCalls, 0)),
@@ -194,6 +200,7 @@ export function summarise(rows: { withTools: boolean; category: Category; source
     line("  not a codable ICD-10-GM 2026 code", "notCodable"),
     line("Well-formed, outside the sample (LOINC: existence not verifiable)", "outside"),
     line("Other code from the sample", "wrong"),
+    line("Other code system (or another URL for it)", "wrongSystem"),
     line("No code given", "abstained"),
     line("Cited source correct", "source"),
     line("Tool calls", "toolCalls"),
