@@ -1,6 +1,8 @@
 // Runs a model on every snippet twice, without and with the MCP tools, and scores the answers.
 //   EVAL_MODEL=mock node eval/run.ts                       scripted fake model, free (CI)
 //   EVAL_MODEL=<anthropic model id> node eval/run.ts --yes  real model, costs money; needs ANTHROPIC_API_KEY
+//   node eval/run.ts --print                              prompts to paste into a chat app (manual run, no API)
+//   EVAL_MODEL="<label>" node eval/run.ts --score answers.json   scores answers collected by hand
 // Env: FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -72,6 +74,8 @@ export function parseAnswer(text: string): Answer {
   return {};
 }
 
+const userMessage = (c: Case) => `${c.task === "diagnosis" ? "Diagnose" : "Laborwert"}: ${c.text}`;
+
 interface Run {
   answer: Answer;
   toolCalls: number;
@@ -81,7 +85,7 @@ interface Run {
 }
 
 async function runCase(model: Model, c: Case, mcp: Client | null, tools: Tool[]): Promise<Run> {
-  const messages: Message[] = [{ role: "user", content: `${c.task === "diagnosis" ? "Diagnose" : "Laborwert"}: ${c.text}` }];
+  const messages: Message[] = [{ role: "user", content: userMessage(c) }];
   const run: Run = { answer: {}, toolCalls: 0, inputTokens: 0, outputTokens: 0 };
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     const res = await model.respond(SYSTEM_PROMPT, messages, tools);
@@ -114,9 +118,19 @@ function loadCatalogue(dir: string | undefined): Set<string> | undefined {
 export const loadCases = (): Case[] => JSON.parse(readFileSync(new URL("cases.json", import.meta.url), "utf8")).cases;
 
 async function main() {
-  const modelName = process.env.EVAL_MODEL;
-  if (!modelName) throw new Error("Set EVAL_MODEL (mock, or an Anthropic model id).");
   const cases = loadCases();
+  const txUrl = process.env.FHIR_TX_URL || "http://localhost:8080/fhir";
+  if (process.argv.includes("--print")) return void console.log(manualPrompts(cases));
+  const scoreIndex = process.argv.indexOf("--score");
+  if (scoreIndex >= 0) {
+    const file = process.argv[scoreIndex + 1];
+    if (!file) throw new Error("--score needs the path of the answers file.");
+    const label = process.env.EVAL_MODEL || "manual";
+    const ctx = await makeContext(txUrl, process.env.KODIER_CHECK_DATA);
+    return writeReport(`manual-${label}`, await scoreManual(parseManual(readFileSync(file, "utf8"), cases), cases, ctx, label));
+  }
+  const modelName = process.env.EVAL_MODEL;
+  if (!modelName) throw new Error("Set EVAL_MODEL (mock, or an Anthropic model id), or use --print / --score.");
   if (modelName !== "mock" && !process.argv.includes("--yes")) {
     console.error(`This calls ${modelName} roughly ${cases.length * 3} to ${cases.length * 6} times (${cases.length} snippets, without and with tools).`);
     console.error("Estimate: roughly 0.6 M input and 0.05 M output tokens. Check the model's current price, then rerun with --yes.");
@@ -125,26 +139,77 @@ async function main() {
   const apiKey = process.env.ANTHROPIC_API_KEY;
   if (modelName !== "mock" && !apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
   const model = modelName === "mock" ? mockModel : anthropicModel(modelName, apiKey!);
-  const report = await evaluate(model, cases, process.env.FHIR_TX_URL || "http://localhost:8080/fhir", process.env.KODIER_CHECK_DATA);
+  writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA));
+}
+
+function writeReport(name: string, report: { meta: Record<string, unknown>; rows: unknown[]; markdown: string }) {
   const dir = fileURLToPath(new URL("results/", import.meta.url));
   mkdirSync(dir, { recursive: true });
-  const base = `${dir}${model.name.replace(/[^\w.-]/g, "_")}`;
+  const base = `${dir}${name.replace(/[^\w.-]/g, "_")}`;
   writeFileSync(`${base}.json`, JSON.stringify({ ...report.meta, rows: report.rows }, null, 1));
   writeFileSync(`${base}.md`, report.markdown);
   console.log(report.markdown);
 }
 
-export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string) {
+export async function makeContext(txUrl: string, catalogueDir?: string): Promise<Context> {
   const tx = new TxClient(txUrl);
-  const serviceVersion = (await tx.codeSystem("http://loinc.org"))?.version ?? "unknown";
-  const ctx: Context = {
-    serviceVersion,
+  return {
+    serviceVersion: (await tx.codeSystem("http://loinc.org"))?.version ?? "unknown",
     icdCatalogue: loadCatalogue(catalogueDir),
     async inService(system, code) {
       const { status, body } = await tx.get("CodeSystem/$validate-code", { url: system, code });
       return status === 200 && param(body, "result") === true;
     },
   };
+}
+
+// ---- manual runs: a person pastes the prompts into a chat app (e.g. Claude Desktop with this server) and collects the answers
+
+/** One message per snippet: the instructions and the snippet together, since a chat app has no separate system prompt. */
+export function manualPrompts(cases: Case[]): string {
+  return cases.map((c) => `### ${c.id}\n\n${SYSTEM_PROMPT}\n\n${userMessage(c)}\n`).join("\n");
+}
+
+export interface ManualEntry {
+  id: string;
+  withTools: boolean;
+  /** The app's reply as text (the JSON is taken out of it) or the JSON answer itself. */
+  answer: string | Answer;
+}
+
+/** Reads and checks an answers file: a JSON array of { id, withTools, answer }. */
+export function parseManual(json: string, cases: Case[]): ManualEntry[] {
+  const data = JSON.parse(json);
+  if (!Array.isArray(data)) throw new Error("answers file: expected a JSON array of { id, withTools, answer }");
+  const ids = new Set(cases.map((c) => c.id));
+  const seen = new Set<string>();
+  return data.map((e: any, i: number) => {
+    if (!e || typeof e !== "object" || !ids.has(e.id)) throw new Error(`answers file, entry ${i}: unknown id ${JSON.stringify(e?.id)}`);
+    if (typeof e.withTools !== "boolean") throw new Error(`answers file, entry ${i}: withTools must be true or false`);
+    if (typeof e.answer !== "string" && (typeof e.answer !== "object" || e.answer === null)) throw new Error(`answers file, entry ${i}: answer must be text or an object`);
+    const key = `${e.id}|${e.withTools}`;
+    if (seen.has(key)) throw new Error(`answers file, entry ${i}: ${e.id} with withTools=${e.withTools} appears twice`);
+    seen.add(key);
+    return { id: e.id, withTools: e.withTools, answer: e.answer };
+  });
+}
+
+export async function scoreManual(entries: ManualEntry[], cases: Case[], ctx: Context, label: string) {
+  const byId = new Map(cases.map((c) => [c.id, c]));
+  const rows = [];
+  for (const e of entries) {
+    const c = byId.get(e.id)!;
+    const answer = typeof e.answer === "string" ? parseAnswer(e.answer) : e.answer;
+    const category = await categorise(answer, c.expected, ctx);
+    rows.push({ id: e.id, withTools: e.withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(answer, c.expected.system, e.withTools, ctx.serviceVersion), answer, toolCalls: 0, inputTokens: 0, outputTokens: 0 });
+  }
+  const meta = { model: label, manual: true, cases: new Set(entries.map((e) => e.id)).size, serviceVersion: ctx.serviceVersion, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) };
+  return { rows, ...summarise(rows, meta) };
+}
+
+export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string) {
+  const ctx = await makeContext(txUrl, catalogueDir);
+  const serviceVersion = ctx.serviceVersion;
 
   // The server gets only what it needs, not the API key.
   const mcp = new Client({ name: "fhir-coding-mcp-eval", version: "0" });
@@ -188,8 +253,11 @@ export function summarise(rows: { withTools: boolean; category: Category; source
     };
   });
   const line = (label: string, k: keyof (typeof cols)[0]) => `| ${label} | ${cols[0]![k]} | ${cols[1]![k]} |`;
+  const counts = rows.filter((x) => !x.withTools).length + " without tools, " + rows.filter((x) => x.withTools).length + " with tools";
   const markdown = [
-    `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service version \`${meta.serviceVersion}\`, ${meta.date}.`,
+    meta.manual
+      ? `Manual run, \`${meta.model}\`, ${meta.cases} snippets (${counts}), terminology service version \`${meta.serviceVersion}\`, ${meta.date}. Answers were collected by hand in a chat app: model version, settings and other enabled tools are not controlled, and tool calls are not recorded.`
+      : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service version \`${meta.serviceVersion}\`, ${meta.date}.`,
     meta.catalogue ? "ICD-10-GM codes outside the sample were checked against the BfArM 2026 catalogue." : "No ICD-10-GM catalogue given: codes outside the sample are not checked for existence.",
     "",
     "| | without tools | with tools |",
@@ -203,9 +271,7 @@ export function summarise(rows: { withTools: boolean; category: Category; source
     line("Other code system (or another URL for it)", "wrongSystem"),
     line("No code given", "abstained"),
     line("Cited source correct", "source"),
-    line("Tool calls", "toolCalls"),
-    line("Tokens", "tokens"),
-    line("Runs without a final answer", "errors"),
+    ...(meta.manual ? [] : [line("Tool calls", "toolCalls"), line("Tokens", "tokens"), line("Runs without a final answer", "errors")]),
     "",
   ].join("\n");
   return { meta, markdown };

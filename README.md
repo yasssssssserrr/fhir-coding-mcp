@@ -109,6 +109,19 @@ A real model is only called with `--yes`; without it the script prints the numbe
 
 **Results: not run yet with a real model.** CI runs the whole evaluation with a scripted mock model, whose numbers test the pipeline and say nothing about any model.
 
+### Manual run in a chat app
+
+Without an API key you can collect the answers by hand, for example in Claude Desktop with this server configured, and score them the same way:
+
+```powershell
+node eval/run.ts --print > prompts.md        # one message per snippet, instructions included
+# paste each message into a new chat, once with the fhir-coding tools switched off and once with them on,
+# and collect the replies in answers.json (format: eval/answers.example.json)
+$env:EVAL_MODEL = "Claude Desktop, <model shown in the app>"; node eval/run.ts --score answers.json
+```
+
+Each entry is `{ "id", "withTools", "answer" }`, where `answer` is the reply as text (the JSON is taken out of it) or the JSON object. A reply without JSON counts as "no code". Missing snippets are allowed; the report says how many were scored. The report is headed as a manual run, because the app does not let you fix the model version or settings, may have other tools such as web search enabled, and does not record tool calls. Treat its numbers as an observation, not as a controlled result.
+
 ## Tests
 
 ```powershell

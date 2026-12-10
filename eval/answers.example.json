@@ -1,0 +1,5 @@
+[
+  { "id": "icd-13", "withTools": false, "answer": "{\"system\": \"http://fhir.de/CodeSystem/bfarm/icd-10-gm\", \"code\": \"N18.3\", \"display\": \"Chronische Nierenkrankheit, Stadium 3\", \"source\": {\"codeSystem\": \"http://fhir.de/CodeSystem/bfarm/icd-10-gm\", \"version\": \"2026\"}}" },
+  { "id": "icd-13", "withTools": true, "answer": { "system": "http://fhir.de/CodeSystem/bfarm/icd-10-gm", "code": "N18.3", "display": "Chronische Nierenkrankheit, Stadium 3", "source": { "codeSystem": "http://fhir.de/CodeSystem/bfarm/icd-10-gm", "version": "sample" } } },
+  { "id": "lab-11", "withTools": true, "answer": "Laut validate_code ist der Kode gültig.\n{\"system\": \"http://loinc.org\", \"code\": \"2339-0\", \"display\": \"Glucose [Mass/volume] in Blood\", \"source\": {\"codeSystem\": \"http://loinc.org\", \"version\": \"sample\"}}" }
+]
