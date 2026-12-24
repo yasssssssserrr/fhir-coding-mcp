@@ -94,18 +94,43 @@ claude mcp add fhir-coding --env FHIR_TX_URL=http://localhost:8080/fhir -- node 
 | other code system | a system URL other than the expected one, including other URLs for the same terminology; not counted as invalid |
 | malformed | not a well-formed code: ICD-10-GM format or LOINC check digit |
 | not codable | a well-formed ICD-10-GM code that is not a terminal code of the BfArM 2026 catalogue (invented, or too unspecific); needs `KODIER_CHECK_DATA` |
-| other code from the sample | a real code the service holds, but the wrong one |
-| outside the sample | well-formed and not in the service. For ICD-10-GM with the catalogue this is a real code; for LOINC its existence cannot be checked without a LOINC release |
+| another code the service holds | a real code, but the wrong one |
+| not in the service | well-formed and not in the service. For ICD-10-GM with the catalogue this is a real code; for LOINC its existence cannot be checked without a LOINC release |
 | no code | the model declined |
 
-**Invalid** is malformed plus not codable. Keeping real codes outside the sample apart matters: without tools a model will often answer a real code the sample does not hold, and counting that as invented would inflate the no-tools error rate. The cited source counts as correct when it names the expected code system and, in the run with tools, the version the service reports (`sample`); version is not scored without tools, where the model cannot know it.
+**Invalid** is malformed plus not codable. Keeping real codes that the service does not hold apart matters: without tools a model will often answer a real code outside the sample, and counting that as invented would inflate the no-tools error rate. The cited source counts as correct when it names the expected code system and, in the run with tools, the version the service reports for that code system (`sample`, or `user-supplied` for a loaded release); version is not scored without tools, where the model cannot know it.
+
+### Load the full ICD-10-GM catalogue first
+
+The sample holds exactly the 50 expected codes. Run against it, the tools reject every other real code, which favours the run with tools for a reason that has nothing to do with the model. For the diagnoses, give the service all 14,370 codable codes of ICD-10-GM 2026, generated from a kodier-check checkout:
+
+```powershell
+$env:KODIER_CHECK_DATA = "C:/path/to/kodier-check/public/data"
+node eval/release.ts C:/path/to/releases
+# then start fhir-terminology-service with TERMINOLOGY_RELEASE_DIR=C:/path/to/releases
+```
+
+Codes that need another digit are left out, so the service reports them as not found. LOINC stays on the sample unless you add your own `loinc/Loinc.csv`. The report names every code system for which the bias remains and gives the exact matches for diagnoses and laboratory tests separately.
+
+### Run a local model
+
+Any server with an OpenAI-compatible chat completions API works, for example Ollama. No API key, no cost, and the snippets stay on the machine:
+
+```powershell
+$env:OLLAMA_CONTEXT_LENGTH = "16384"; ollama serve           # the default of 4096 below 24 GB of VRAM can cut off tools and results
+$env:EVAL_BASE_URL = "http://localhost:11434/v1"; $env:EVAL_MODEL = "<model>"; npm run eval
+```
+
+A URL on another machine needs `--yes`, and `EVAL_API_KEY` if the server asks for one. An answer that takes longer than `EVAL_TIMEOUT_S` (600) counts as a run without a final answer.
+
+### Run an Anthropic model, or the mock
 
 ```powershell
 $env:EVAL_MODEL = "mock"; npm run eval                       # scripted fake model: free, for CI
 $env:EVAL_MODEL = "<model id>"; $env:ANTHROPIC_API_KEY = "<key>"; npm run eval -- --yes
 ```
 
-A real model is only called with `--yes`; without it the script prints the number of calls and a token estimate and stops. The API key goes to the model API only, not to the MCP server. Results are written to `eval/results/`.
+A paid model is only called with `--yes`; without it the script prints the number of calls and a token estimate and stops. The API key goes to the model API only, not to the MCP server. Results are written to `eval/results/`.
 
 **Results: not run yet with a real model.** CI runs the whole evaluation with a scripted mock model, whose numbers test the pipeline and say nothing about any model.
 

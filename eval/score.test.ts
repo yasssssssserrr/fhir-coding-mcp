@@ -3,7 +3,7 @@ import { parseAnswer, summarise } from "./run.ts";
 import { categorise, ICD, LOINC, loincWellFormed, sourceCorrect, type Context } from "./score.ts";
 
 const ctx: Context = {
-  serviceVersion: "sample",
+  serviceVersions: { [ICD]: "sample", [LOINC]: "sample" },
   icdCatalogue: new Set(["N183", "N189", "E119"]),
   inService: async (_s, code) => ["N18.3", "N18.9", "2339-0", "2345-7"].includes(code),
 };
@@ -61,10 +61,23 @@ test("summarise counts per run", () => {
   const row = (withTools: boolean, category: any, sourceCorrect: boolean | null) => ({ withTools, category, sourceCorrect, toolCalls: withTools ? 1 : 0, inputTokens: 10, outputTokens: 2 });
   const { markdown } = summarise(
     [row(false, "exact", true), row(false, "not-codable", false), row(true, "exact", true), row(true, "abstained", null)],
-    { model: "m", cases: 2, serviceVersion: "sample", catalogue: true, date: "2026-12-10" },
+    { model: "m", cases: 2, serviceVersions: { [ICD]: "sample", [LOINC]: "sample" }, catalogue: true, date: "2026-12-10" },
   );
   expect(markdown).toContain("| Exact match | 1 (50 %) | 1 (50 %) |");
   expect(markdown).toContain("| Invalid (malformed + not codable) | 1 (50 %) | 0 (0 %) |");
   expect(markdown).toContain("| Cited source correct | 1 of 2 answers with a code | 1 of 1 answers with a code |");
   expect(markdown).toContain("| Tokens | 20 in / 4 out | 20 in / 4 out |");
+});
+
+test("the report warns when the service held only its sample", () => {
+  const meta = { model: "m", cases: 0, catalogue: true, date: "2026-12-25" };
+  const full = summarise([], { ...meta, serviceVersions: { [ICD]: "user-supplied", [LOINC]: "sample" } }).markdown;
+  expect(full).toContain("Biased towards the run with tools for LOINC:");
+  expect(full).toContain("ICD-10-GM `user-supplied`, LOINC `sample`");
+  expect(summarise([], { ...meta, serviceVersions: { [ICD]: "user-supplied", [LOINC]: "user-supplied" } }).markdown).not.toContain("Biased");
+});
+
+test("a code that needs another digit is not codable even when the service holds it", async () => {
+  const holdsAll = { ...ctx, inService: async () => true };
+  expect(await categorise({ system: ICD, code: "N18" }, exp(ICD, "N18.3"), holdsAll)).toBe("not-codable");
 });

@@ -5,3 +5,5 @@ coverage/
 *.local
 eval/results/mock.*
 prompts.md
+# generated from BfArM content, see eval/release.ts
+releases/

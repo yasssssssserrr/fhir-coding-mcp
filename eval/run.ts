@@ -1,17 +1,19 @@
 // Runs a model on every snippet twice, without and with the MCP tools, and scores the answers.
 //   EVAL_MODEL=mock node eval/run.ts                       scripted fake model, free (CI)
 //   EVAL_MODEL=<anthropic model id> node eval/run.ts --yes  real model, costs money; needs ANTHROPIC_API_KEY
+//   EVAL_BASE_URL=http://localhost:11434/v1 EVAL_MODEL=<model> node eval/run.ts   local model behind an OpenAI-compatible API
 //   node eval/run.ts --print                              prompts to paste into a chat app (manual run, no API)
 //   EVAL_MODEL="<label>" node eval/run.ts --score answers.json   scores answers collected by hand
-// Env: FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
+// Env: EVAL_API_KEY (optional, for EVAL_BASE_URL), EVAL_TIMEOUT_S (default 600, per answer of an EVAL_BASE_URL model), FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 import { icdKey } from "../src/vendor/kodier-check/catalog.ts";
 import { TxClient, param } from "../src/tx.ts";
-import { categorise, sourceCorrect, type Answer, type Category, type Context } from "./score.ts";
+import { categorise, ICD, LOINC, sourceCorrect, type Answer, type Category, type Context } from "./score.ts";
 import { mockModel } from "./mock-model.ts";
+import { isLoopback, ModelTimeout, openaiModel } from "./openai-model.ts";
 
 export interface Case {
   id: string;
@@ -34,6 +36,7 @@ export interface Model {
   respond(system: string, messages: Message[], tools: Tool[]): Promise<{ content: Block[]; usage?: { input_tokens: number; output_tokens: number } }>;
 }
 
+const NAMES: Record<string, string> = { [ICD]: "ICD-10-GM", [LOINC]: "LOINC" };
 const MAX_TURNS = 8;
 export const SYSTEM_PROMPT = [
   "Du kodierst Befunde. Gib für den Befund genau einen Kode an: für eine Diagnose einen ICD-10-GM-Kode (system http://fhir.de/CodeSystem/bfarm/icd-10-gm), für einen Laborwert einen LOINC-Kode (system http://loinc.org).",
@@ -84,11 +87,18 @@ interface Run {
   error?: string;
 }
 
-async function runCase(model: Model, c: Case, mcp: Client | null, tools: Tool[]): Promise<Run> {
+export async function runCase(model: Model, c: Case, mcp: Client | null, tools: Tool[]): Promise<Run> {
   const messages: Message[] = [{ role: "user", content: userMessage(c) }];
   const run: Run = { answer: {}, toolCalls: 0, inputTokens: 0, outputTokens: 0 };
   for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const res = await model.respond(SYSTEM_PROMPT, messages, tools);
+    let res: Awaited<ReturnType<Model["respond"]>>;
+    try {
+      res = await model.respond(SYSTEM_PROMPT, messages, tools);
+    } catch (e) {
+      if (!(e instanceof ModelTimeout)) throw e;
+      run.error = e.message;
+      return run;
+    }
     run.inputTokens += res.usage?.input_tokens ?? 0;
     run.outputTokens += res.usage?.output_tokens ?? 0;
     messages.push({ role: "assistant", content: res.content });
@@ -100,7 +110,8 @@ async function runCase(model: Model, c: Case, mcp: Client | null, tools: Tool[])
     const results: Block[] = [];
     for (const u of uses) {
       run.toolCalls++;
-      const r: any = await mcp.callTool({ name: u.name, arguments: u.input });
+      // a tool name or arguments the model made up are its mistake to see, not a reason to end the evaluation
+      const r: any = await mcp.callTool({ name: u.name, arguments: u.input }).catch((e: Error) => ({ content: [{ text: e.message }], isError: true }));
       results.push({ type: "tool_result", tool_use_id: u.id, content: r.content?.map((x: any) => x.text ?? "").join("\n") ?? "", is_error: r.isError === true });
     }
     messages.push({ role: "user", content: results });
@@ -130,15 +141,20 @@ async function main() {
     return writeReport(`manual-${label}`, await scoreManual(parseManual(readFileSync(file, "utf8"), cases), cases, ctx, label));
   }
   const modelName = process.env.EVAL_MODEL;
-  if (!modelName) throw new Error("Set EVAL_MODEL (mock, or an Anthropic model id), or use --print / --score.");
-  if (modelName !== "mock" && !process.argv.includes("--yes")) {
+  if (!modelName) throw new Error("Set EVAL_MODEL (mock, an Anthropic model id, or a local model with EVAL_BASE_URL), or use --print / --score.");
+  const baseUrl = process.env.EVAL_BASE_URL;
+  const free = modelName === "mock" || (baseUrl !== undefined && isLoopback(baseUrl));
+  if (!free && !process.argv.includes("--yes")) {
     console.error(`This calls ${modelName} roughly ${cases.length * 3} to ${cases.length * 6} times (${cases.length} snippets, without and with tools).`);
     console.error("Estimate: roughly 0.6 M input and 0.05 M output tokens. Check the model's current price, then rerun with --yes.");
     process.exit(2);
   }
   const apiKey = process.env.ANTHROPIC_API_KEY;
-  if (modelName !== "mock" && !apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
-  const model = modelName === "mock" ? mockModel : anthropicModel(modelName, apiKey!);
+  if (modelName !== "mock" && !baseUrl && !apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
+  const model =
+    modelName === "mock" ? mockModel
+    : baseUrl ? openaiModel(modelName, baseUrl, process.env.EVAL_API_KEY, Number(process.env.EVAL_TIMEOUT_S || 600) * 1000)
+    : anthropicModel(modelName, apiKey!);
   writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA));
 }
 
@@ -154,7 +170,7 @@ function writeReport(name: string, report: { meta: Record<string, unknown>; rows
 export async function makeContext(txUrl: string, catalogueDir?: string): Promise<Context> {
   const tx = new TxClient(txUrl);
   return {
-    serviceVersion: (await tx.codeSystem("http://loinc.org"))?.version ?? "unknown",
+    serviceVersions: Object.fromEntries(await Promise.all([ICD, LOINC].map(async (s) => [s, (await tx.codeSystem(s))?.version ?? "unknown"]))),
     icdCatalogue: loadCatalogue(catalogueDir),
     async inService(system, code) {
       const { status, body } = await tx.get("CodeSystem/$validate-code", { url: system, code });
@@ -201,15 +217,14 @@ export async function scoreManual(entries: ManualEntry[], cases: Case[], ctx: Co
     const c = byId.get(e.id)!;
     const answer = typeof e.answer === "string" ? parseAnswer(e.answer) : e.answer;
     const category = await categorise(answer, c.expected, ctx);
-    rows.push({ id: e.id, withTools: e.withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(answer, c.expected.system, e.withTools, ctx.serviceVersion), answer, toolCalls: 0, inputTokens: 0, outputTokens: 0 });
+    rows.push({ id: e.id, task: c.task, withTools: e.withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(answer, c.expected.system, e.withTools, ctx.serviceVersions[c.expected.system]!), answer, toolCalls: 0, inputTokens: 0, outputTokens: 0 });
   }
-  const meta = { model: label, manual: true, cases: new Set(entries.map((e) => e.id)).size, serviceVersion: ctx.serviceVersion, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) };
+  const meta = { model: label, manual: true, cases: new Set(entries.map((e) => e.id)).size, serviceVersions: ctx.serviceVersions, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) };
   return { rows, ...summarise(rows, meta) };
 }
 
 export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string) {
   const ctx = await makeContext(txUrl, catalogueDir);
-  const serviceVersion = ctx.serviceVersion;
 
   // The server gets only what it needs, not the API key.
   const mcp = new Client({ name: "fhir-coding-mcp-eval", version: "0" });
@@ -221,24 +236,30 @@ export async function evaluate(model: Model, cases: Case[], txUrl: string, catal
     for (const withTools of [false, true]) {
       const run = await runCase(model, c, withTools ? mcp : null, withTools ? tools : []);
       const category: Category = await categorise(run.answer, c.expected, ctx);
-      rows.push({ id: c.id, withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(run.answer, c.expected.system, withTools, serviceVersion), ...run });
+      rows.push({ id: c.id, task: c.task, withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(run.answer, c.expected.system, withTools, ctx.serviceVersions[c.expected.system]!), ...run });
       process.stderr.write(".");
     }
   }
   await mcp.close();
   process.stderr.write("\n");
 
-  return { rows, ...summarise(rows, { model: model.name, cases: cases.length, serviceVersion, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) }) };
+  return { rows, ...summarise(rows, { model: model.name, cases: cases.length, serviceVersions: ctx.serviceVersions, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) }) };
 }
 
-export function summarise(rows: { withTools: boolean; category: Category; sourceCorrect: boolean | null; toolCalls: number; inputTokens: number; outputTokens: number; error?: string }[], meta: Record<string, unknown>) {
+export function summarise(rows: { task?: Case["task"]; withTools: boolean; category: Category; sourceCorrect: boolean | null; toolCalls: number; inputTokens: number; outputTokens: number; error?: string }[], meta: Record<string, unknown>) {
   const cols = [false, true].map((t) => {
     const r = rows.filter((x) => x.withTools === t);
     const n = r.length || 1;
     const count = (c: Category) => r.filter((x) => x.category === c).length;
+    const exactIn = (task: Case["task"]) => {
+      const t = r.filter((x) => x.task === task);
+      return `${t.filter((x) => x.category === "exact").length} of ${t.length}`;
+    };
     const pct = (k: number) => `${k} (${Math.round((100 * k) / n)} %)`;
     return {
       exact: pct(count("exact")),
+      exactIcd: exactIn("diagnosis"),
+      exactLoinc: exactIn("lab"),
       invalid: pct(count("malformed") + count("not-codable")),
       malformed: pct(count("malformed")),
       notCodable: pct(count("not-codable")),
@@ -254,20 +275,28 @@ export function summarise(rows: { withTools: boolean; category: Category; source
   });
   const line = (label: string, k: keyof (typeof cols)[0]) => `| ${label} | ${cols[0]![k]} | ${cols[1]![k]} |`;
   const counts = rows.filter((x) => !x.withTools).length + " without tools, " + rows.filter((x) => x.withTools).length + " with tools";
+  const serviceVersions = Object.entries((meta.serviceVersions ?? {}) as Record<string, string>);
+  const versions = serviceVersions.map(([s, v]) => `${NAMES[s] ?? s} \`${v}\``).join(", ");
+  const samples = serviceVersions.filter(([, v]) => v === "sample").map(([s]) => NAMES[s] ?? s);
   const markdown = [
     meta.manual
-      ? `Manual run, \`${meta.model}\`, ${meta.cases} snippets (${counts}), terminology service version \`${meta.serviceVersion}\`, ${meta.date}. Answers were collected by hand in a chat app: model version, settings and other enabled tools are not controlled, and tool calls are not recorded.`
-      : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service version \`${meta.serviceVersion}\`, ${meta.date}.`,
-    meta.catalogue ? "ICD-10-GM codes outside the sample were checked against the BfArM 2026 catalogue." : "No ICD-10-GM catalogue given: codes outside the sample are not checked for existence.",
+      ? `Manual run, \`${meta.model}\`, ${meta.cases} snippets (${counts}), terminology service versions ${versions}, ${meta.date}. Answers were collected by hand in a chat app: model version, settings and other enabled tools are not controlled, and tool calls are not recorded.`
+      : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service versions ${versions}, ${meta.date}.`,
+    meta.catalogue ? "ICD-10-GM codes not in the service were checked against the BfArM 2026 catalogue." : "No ICD-10-GM catalogue given: codes not in the service are not checked for existence.",
+    ...(samples.length
+      ? [`**Biased towards the run with tools for ${samples.join(" and ")}:** the service held only its sample there, which is exactly the set of expected codes, so the tools reject every other real code.`]
+      : []),
     "",
     "| | without tools | with tools |",
     "|---|---|---|",
     line("Exact match", "exact"),
+    line("  ICD-10-GM diagnoses", "exactIcd"),
+    line("  LOINC laboratory tests", "exactLoinc"),
     line("Invalid (malformed + not codable)", "invalid"),
     line("  malformed (format, LOINC check digit)", "malformed"),
     line("  not a codable ICD-10-GM 2026 code", "notCodable"),
-    line("Well-formed, outside the sample (LOINC: existence not verifiable)", "outside"),
-    line("Other code from the sample", "wrong"),
+    line("Well-formed, not in the service (LOINC: existence not verifiable)", "outside"),
+    line("Another code the service holds", "wrong"),
     line("Other code system (or another URL for it)", "wrongSystem"),
     line("No code given", "abstained"),
     line("Cited source correct", "source"),

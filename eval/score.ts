@@ -25,8 +25,8 @@ export interface Context {
   inService(system: string, code: string): Promise<boolean>;
   /** icdKey()s of the terminal ICD-10-GM 2026 codes, when a catalogue is available. */
   icdCatalogue?: Set<string>;
-  /** Version the service reports for its code systems ("sample"). */
-  serviceVersion: string;
+  /** Version the service reports per code system URL: "sample", or "user-supplied" for a loaded release. */
+  serviceVersions: Record<string, string>;
 }
 
 /** LOINC check digit: mod 10 over the digits before the dash (Luhn), as in the LOINC Users' Guide. */
@@ -52,8 +52,9 @@ export async function categorise(a: Answer, expected: { system: string; code: st
   if (system !== expected.system) return "wrong-system";
   if (system === ICD ? !isIcdFormat(code) || code.endsWith("-") : !loincWellFormed(code)) return "malformed";
   if (norm(system, code) === norm(system, expected.code)) return "exact";
-  if (await ctx.inService(system, system === ICD ? code.trim().toUpperCase().replace(/[†+*!]$/, "") : code.trim())) return "wrong-in-sample";
+  // before asking the service: a full release may also hold codes that need another digit
   if (system === ICD && ctx.icdCatalogue && !ctx.icdCatalogue.has(icdKey(code))) return "not-codable";
+  if (await ctx.inService(system, system === ICD ? code.trim().toUpperCase().replace(/[†+*!]$/, "") : code.trim())) return "wrong-in-sample";
   return "outside-sample";
 }
 

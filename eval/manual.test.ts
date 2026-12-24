@@ -2,10 +2,10 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { loadCases, manualPrompts, parseManual, scoreManual } from "./run.ts";
-import type { Context } from "./score.ts";
+import { ICD, LOINC, type Context } from "./score.ts";
 
 const cases = loadCases();
-const ctx: Context = { serviceVersion: "sample", inService: async () => false };
+const ctx: Context = { serviceVersions: { [ICD]: "sample", [LOINC]: "sample" }, inService: async () => false };
 
 test("--print gives one prompt per snippet with the instructions inside", () => {
   const text = manualPrompts(cases);
