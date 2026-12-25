@@ -13,7 +13,8 @@ export interface Answer {
 
 export type Category =
   | "exact" // the expected code
-  | "abstained" // no code given
+  | "abstained" // the model gave no code
+  | "unfinished" // cut off, timed out or out of turns: says nothing about what the model would have answered
   | "wrong-system" // a system other than the expected one (another URL for the same terminology counts here too)
   | "malformed" // not a well-formed code of the system
   | "not-codable" // well-formed ICD-10-GM code that is not a terminal (codable) code of the 2026 catalogue: invented or too unspecific
@@ -47,7 +48,7 @@ const norm = (system: string, code: string) => (system === ICD ? icdKey(code) : 
 
 export async function categorise(a: Answer, expected: { system: string; code: string }, ctx: Context): Promise<Category> {
   const code = a.code?.trim();
-  if (!code) return "abstained";
+  if (!code || code.toLowerCase() === "null") return "abstained"; // some models write the word instead of JSON null
   const system = a.system ?? "";
   if (system !== expected.system) return "wrong-system";
   if (system === ICD ? !isIcdFormat(code) || code.endsWith("-") : !loincWellFormed(code)) return "malformed";

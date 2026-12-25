@@ -19,6 +19,7 @@ test("categories keep invented codes apart from real codes outside the sample", 
   expect(await categorise({ system: ICD, code: "n18.3" }, icd, ctx)).toBe("exact");
   expect(await categorise({ system: ICD, code: null }, icd, ctx)).toBe("abstained");
   expect(await categorise({}, icd, ctx)).toBe("abstained");
+  expect(await categorise({ system: ICD, code: "null" }, icd, ctx)).toBe("abstained");
   expect(await categorise({ system: ICD, code: "N18-3" }, icd, ctx)).toBe("malformed");
   expect(await categorise({ system: ICD, code: "N18.-" }, icd, ctx)).toBe("malformed");
   expect(await categorise({ system: "http://snomed.info/sct", code: "N18.3" }, icd, ctx)).toBe("wrong-system");

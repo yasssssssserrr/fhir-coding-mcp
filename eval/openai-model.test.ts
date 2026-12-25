@@ -33,9 +33,9 @@ const c = loadCases()[0]!;
 test("a tool call goes out and its result comes back in chat completions form", async () => {
   const { base, requests } = await stub([calls("lookup_code", '{"code":"D64.9"}'), says('{"system":"s","code":"D64.9"}')]);
   const mcp: any = { callTool: async (x: any) => ({ content: [{ text: JSON.stringify(x) }] }) };
-  const run = await runCase(openaiModel("m", `${base}/`, "k"), c, mcp, tools);
+  const run = await runCase(openaiModel("m", `${base}/`, { apiKey: "k", reasoningEffort: "low" }), c, mcp, tools);
   expect(run).toMatchObject({ answer: { code: "D64.9" }, toolCalls: 1, inputTokens: 7, outputTokens: 3 });
-  expect(requests[0]).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer k", body: { model: "m", temperature: 0, tools: [{ type: "function", function: { name: "lookup_code" } }] } });
+  expect(requests[0]).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer k", body: { model: "m", temperature: 0, reasoning_effort: "low", tools: [{ type: "function", function: { name: "lookup_code" } }] } });
   expect(requests[1]!.body.messages.slice(-2)).toEqual([
     { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "lookup_code", arguments: '{"code":"D64.9"}' } }] },
     { role: "tool", tool_call_id: "c1", content: '{"name":"lookup_code","arguments":{"code":"D64.9"}}' },
@@ -52,7 +52,7 @@ test("an invented tool or unreadable arguments are reported to the model, not th
 
 test("a timeout is recorded for the snippet; other failures end the run", async () => {
   const slow = await stub([undefined]);
-  expect((await runCase(openaiModel("m", slow.base, undefined, 50), c, null, [])).error).toContain("no answer within");
+  expect((await runCase(openaiModel("m", slow.base, { timeoutMs: 50 }), c, null, [])).error).toContain("no answer within");
   server!.closeAllConnections();
   server!.close();
   await expect(openaiModel("m", slow.base).respond("s", [], [])).rejects.toThrow("not reachable");
@@ -76,4 +76,10 @@ test("the release holds codable codes only, with escaped titles", () => {
   expect(xml).toContain('<Class code="N18.3" kind="category">');
   expect(xml).toContain("A &amp; &quot;B&quot; &lt;C&gt;");
   expect(xml).not.toContain('"N18"');
+});
+
+test("an answer cut off at the token limit is not a model that declined, and its tool calls are not run", async () => {
+  const { base } = await stub([{ choices: [{ finish_reason: "length", message: { content: "", tool_calls: [{ id: "c", function: { name: "lookup_code", arguments: '{"co' } }] } }] }]);
+  const mcp: any = { callTool: async () => { throw new Error("must not be called"); } };
+  expect(await runCase(openaiModel("m", base), c, mcp, tools)).toMatchObject({ toolCalls: 0, error: "cut off at the token limit" });
 });

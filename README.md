@@ -96,7 +96,8 @@ claude mcp add fhir-coding --env FHIR_TX_URL=http://localhost:8080/fhir -- node 
 | not codable | a well-formed ICD-10-GM code that is not a terminal code of the BfArM 2026 catalogue (invented, or too unspecific); needs `KODIER_CHECK_DATA` |
 | another code the service holds | a real code, but the wrong one |
 | not in the service | well-formed and not in the service. For ICD-10-GM with the catalogue this is a real code; for LOINC its existence cannot be checked without a LOINC release |
-| no code | the model declined |
+| no code | the model gave none |
+| unfinished | the run ended without a final answer |
 
 **Invalid** is malformed plus not codable. Keeping real codes that the service does not hold apart matters: without tools a model will often answer a real code outside the sample, and counting that as invented would inflate the no-tools error rate. The cited source counts as correct when it names the expected code system and, in the run with tools, the version the service reports for that code system (`sample`, or `user-supplied` for a loaded release); version is not scored without tools, where the model cannot know it.
 
@@ -121,7 +122,15 @@ $env:OLLAMA_CONTEXT_LENGTH = "16384"; ollama serve           # the default of 40
 $env:EVAL_BASE_URL = "http://localhost:11434/v1"; $env:EVAL_MODEL = "<model>"; npm run eval
 ```
 
-A URL on another machine needs `--yes`, and `EVAL_API_KEY` if the server asks for one. An answer that takes longer than `EVAL_TIMEOUT_S` (600) counts as a run without a final answer.
+A URL on another machine needs `--yes`, and `EVAL_API_KEY` if the server asks for one. A run without a final answer (cut off at the token limit, longer than `EVAL_TIMEOUT_S` (600), or still calling tools after 8 turns) is reported apart from a model that gave no code. Reasoning models can use up the context before they answer; `EVAL_REASONING` (`none`, `low`, ...) sets their `reasoning_effort`, and the report names it.
+
+### Compare with a search without a model
+
+```powershell
+$env:KODIER_CHECK_DATA = "C:/path/to/kodier-check/public/data"; node eval/word-search.ts
+```
+
+ranks the codable ICD-10-GM codes by how well their titles match the words of each diagnosis snippet (BM25). It finds the expected code first for 14 of 21 snippets and in the first ten for all 21, because the snippets often repeat the catalogue's wording. Read a model's result on them against that.
 
 ### Run an Anthropic model, or the mock
 

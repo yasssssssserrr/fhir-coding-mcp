@@ -4,7 +4,7 @@
 //   EVAL_BASE_URL=http://localhost:11434/v1 EVAL_MODEL=<model> node eval/run.ts   local model behind an OpenAI-compatible API
 //   node eval/run.ts --print                              prompts to paste into a chat app (manual run, no API)
 //   EVAL_MODEL="<label>" node eval/run.ts --score answers.json   scores answers collected by hand
-// Env: EVAL_API_KEY (optional, for EVAL_BASE_URL), EVAL_TIMEOUT_S (default 600, per answer of an EVAL_BASE_URL model), FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
+// Env: EVAL_API_KEY (optional, for EVAL_BASE_URL), EVAL_TIMEOUT_S (default 600, per answer) and EVAL_REASONING (reasoning_effort, e.g. none or low) for EVAL_BASE_URL, FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
@@ -33,7 +33,7 @@ export interface Tool {
 }
 export interface Model {
   name: string;
-  respond(system: string, messages: Message[], tools: Tool[]): Promise<{ content: Block[]; usage?: { input_tokens: number; output_tokens: number } }>;
+  respond(system: string, messages: Message[], tools: Tool[]): Promise<{ content: Block[]; /** the token or context limit ended the answer */ cutOff?: boolean; usage?: { input_tokens: number; output_tokens: number } }>;
 }
 
 const NAMES: Record<string, string> = { [ICD]: "ICD-10-GM", [LOINC]: "LOINC" };
@@ -56,7 +56,8 @@ function anthropicModel(name: string, apiKey: string): Model {
         signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) throw new Error(`Anthropic API ${res.status}: ${(await res.text()).slice(0, 300)}`);
-      return (await res.json()) as any;
+      const body = (await res.json()) as any;
+      return { ...body, cutOff: body.stop_reason === "max_tokens" };
     },
   };
 }
@@ -84,6 +85,7 @@ interface Run {
   toolCalls: number;
   inputTokens: number;
   outputTokens: number;
+  /** Why there is no final answer. Such a run is "unfinished", not a model that declined. */
   error?: string;
 }
 
@@ -102,9 +104,11 @@ export async function runCase(model: Model, c: Case, mcp: Client | null, tools: 
     run.inputTokens += res.usage?.input_tokens ?? 0;
     run.outputTokens += res.usage?.output_tokens ?? 0;
     messages.push({ role: "assistant", content: res.content });
-    const uses = res.content.filter((b) => b.type === "tool_use");
+    // a tool call cut in half must not be run
+    const uses = res.cutOff ? [] : res.content.filter((b) => b.type === "tool_use");
     if (uses.length === 0 || !mcp) {
       run.answer = parseAnswer(res.content.map((b) => (b.type === "text" ? b.text : "")).join("\n"));
+      if (res.cutOff && !run.answer.code) run.error = "cut off at the token limit";
       return run;
     }
     const results: Block[] = [];
@@ -153,9 +157,10 @@ async function main() {
   if (modelName !== "mock" && !baseUrl && !apiKey) throw new Error("ANTHROPIC_API_KEY is not set.");
   const model =
     modelName === "mock" ? mockModel
-    : baseUrl ? openaiModel(modelName, baseUrl, process.env.EVAL_API_KEY, Number(process.env.EVAL_TIMEOUT_S || 600) * 1000)
+    : baseUrl ? openaiModel(modelName, baseUrl, { apiKey: process.env.EVAL_API_KEY, timeoutMs: Number(process.env.EVAL_TIMEOUT_S || 600) * 1000, reasoningEffort: process.env.EVAL_REASONING })
     : anthropicModel(modelName, apiKey!);
-  writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA));
+  const settings = baseUrl ? `reasoning ${process.env.EVAL_REASONING || "as the server sets it"}, ${process.env.EVAL_TIMEOUT_S || 600} s per answer` : undefined;
+  writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA, settings));
 }
 
 function writeReport(name: string, report: { meta: Record<string, unknown>; rows: unknown[]; markdown: string }) {
@@ -223,7 +228,7 @@ export async function scoreManual(entries: ManualEntry[], cases: Case[], ctx: Co
   return { rows, ...summarise(rows, meta) };
 }
 
-export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string) {
+export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string, settings?: string) {
   const ctx = await makeContext(txUrl, catalogueDir);
 
   // The server gets only what it needs, not the API key.
@@ -235,15 +240,15 @@ export async function evaluate(model: Model, cases: Case[], txUrl: string, catal
   for (const c of cases) {
     for (const withTools of [false, true]) {
       const run = await runCase(model, c, withTools ? mcp : null, withTools ? tools : []);
-      const category: Category = await categorise(run.answer, c.expected, ctx);
-      rows.push({ id: c.id, task: c.task, withTools, category, sourceCorrect: category === "abstained" ? null : sourceCorrect(run.answer, c.expected.system, withTools, ctx.serviceVersions[c.expected.system]!), ...run });
+      const category: Category = run.error ? "unfinished" : await categorise(run.answer, c.expected, ctx);
+      rows.push({ id: c.id, task: c.task, withTools, category, sourceCorrect: category === "abstained" || category === "unfinished" ? null : sourceCorrect(run.answer, c.expected.system, withTools, ctx.serviceVersions[c.expected.system]!), ...run });
       process.stderr.write(".");
     }
   }
   await mcp.close();
   process.stderr.write("\n");
 
-  return { rows, ...summarise(rows, { model: model.name, cases: cases.length, serviceVersions: ctx.serviceVersions, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) }) };
+  return { rows, ...summarise(rows, { model: model.name, settings, cases: cases.length, serviceVersions: ctx.serviceVersions, catalogue: ctx.icdCatalogue !== undefined, date: new Date().toISOString().slice(0, 10) }) };
 }
 
 export function summarise(rows: { task?: Case["task"]; withTools: boolean; category: Category; sourceCorrect: boolean | null; toolCalls: number; inputTokens: number; outputTokens: number; error?: string }[], meta: Record<string, unknown>) {
@@ -270,7 +275,10 @@ export function summarise(rows: { task?: Case["task"]; withTools: boolean; categ
       source: `${r.filter((x) => x.sourceCorrect === true).length} of ${r.filter((x) => x.sourceCorrect !== null).length} answers with a code`,
       toolCalls: String(r.reduce((s, x) => s + x.toolCalls, 0)),
       tokens: `${r.reduce((s, x) => s + x.inputTokens, 0)} in / ${r.reduce((s, x) => s + x.outputTokens, 0)} out`,
-      errors: String(r.filter((x) => x.error).length),
+      unfinished: pct(count("unfinished")),
+      cutOff: String(r.filter((x) => x.error?.startsWith("cut off")).length),
+      timedOut: String(r.filter((x) => x.error?.startsWith("no answer")).length),
+      turnLimit: String(r.filter((x) => x.error?.startsWith("no final answer")).length),
     };
   });
   const line = (label: string, k: keyof (typeof cols)[0]) => `| ${label} | ${cols[0]![k]} | ${cols[1]![k]} |`;
@@ -281,7 +289,7 @@ export function summarise(rows: { task?: Case["task"]; withTools: boolean; categ
   const markdown = [
     meta.manual
       ? `Manual run, \`${meta.model}\`, ${meta.cases} snippets (${counts}), terminology service versions ${versions}, ${meta.date}. Answers were collected by hand in a chat app: model version, settings and other enabled tools are not controlled, and tool calls are not recorded.`
-      : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service versions ${versions}, ${meta.date}.`,
+      : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service versions ${versions}, ${meta.date}${meta.settings ? `, ${meta.settings}` : ""}.`,
     meta.catalogue ? "ICD-10-GM codes not in the service were checked against the BfArM 2026 catalogue." : "No ICD-10-GM catalogue given: codes not in the service are not checked for existence.",
     ...(samples.length
       ? [`**Biased towards the run with tools for ${samples.join(" and ")}:** the service held only its sample there, which is exactly the set of expected codes, so the tools reject every other real code.`]
@@ -298,9 +306,17 @@ export function summarise(rows: { task?: Case["task"]; withTools: boolean; categ
     line("Well-formed, not in the service (LOINC: existence not verifiable)", "outside"),
     line("Another code the service holds", "wrong"),
     line("Other code system (or another URL for it)", "wrongSystem"),
-    line("No code given", "abstained"),
+    line("Model gave no code", "abstained"),
+    ...(meta.manual
+      ? []
+      : [
+          line("Run without a final answer", "unfinished"),
+          line("  cut off at the token limit", "cutOff"),
+          line("  timed out", "timedOut"),
+          line(`  still calling tools after ${MAX_TURNS} turns`, "turnLimit"),
+        ]),
     line("Cited source correct", "source"),
-    ...(meta.manual ? [] : [line("Tool calls", "toolCalls"), line("Tokens", "tokens"), line("Runs without a final answer", "errors")]),
+    ...(meta.manual ? [] : [line("Tool calls", "toolCalls"), line("Tokens", "tokens")]),
     "",
   ].join("\n");
   return { meta, markdown };
