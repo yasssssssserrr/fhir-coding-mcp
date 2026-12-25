@@ -34,7 +34,7 @@ test("a tool call goes out and its result comes back in chat completions form", 
   const { base, requests } = await stub([calls("lookup_code", '{"code":"D64.9"}'), says('{"system":"s","code":"D64.9"}')]);
   const mcp: any = { callTool: async (x: any) => ({ content: [{ text: JSON.stringify(x) }] }) };
   const run = await runCase(openaiModel("m", `${base}/`, { apiKey: "k", reasoningEffort: "low" }), c, mcp, tools);
-  expect(run).toMatchObject({ answer: { code: "D64.9" }, toolCalls: 1, inputTokens: 7, outputTokens: 3 });
+  expect(run).toMatchObject({ answer: { code: "D64.9" }, toolCalls: 1, tools: ["lookup_code"], inputTokens: 7, outputTokens: 3 });
   expect(requests[0]).toMatchObject({ url: "/v1/chat/completions", auth: "Bearer k", body: { model: "m", temperature: 0, reasoning_effort: "low", tools: [{ type: "function", function: { name: "lookup_code" } }] } });
   expect(requests[1]!.body.messages.slice(-2)).toEqual([
     { role: "assistant", content: "", tool_calls: [{ id: "c1", type: "function", function: { name: "lookup_code", arguments: '{"code":"D64.9"}' } }] },

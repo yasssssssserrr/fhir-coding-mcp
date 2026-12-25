@@ -83,6 +83,8 @@ const userMessage = (c: Case) => `${c.task === "diagnosis" ? "Diagnose" : "Labor
 interface Run {
   answer: Answer;
   toolCalls: number;
+  /** Names of the tools called, in order. */
+  tools: string[];
   inputTokens: number;
   outputTokens: number;
   /** Why there is no final answer. Such a run is "unfinished", not a model that declined. */
@@ -91,7 +93,7 @@ interface Run {
 
 export async function runCase(model: Model, c: Case, mcp: Client | null, tools: Tool[]): Promise<Run> {
   const messages: Message[] = [{ role: "user", content: userMessage(c) }];
-  const run: Run = { answer: {}, toolCalls: 0, inputTokens: 0, outputTokens: 0 };
+  const run: Run = { answer: {}, toolCalls: 0, tools: [], inputTokens: 0, outputTokens: 0 };
   for (let turn = 0; turn < MAX_TURNS; turn++) {
     let res: Awaited<ReturnType<Model["respond"]>>;
     try {
@@ -114,6 +116,7 @@ export async function runCase(model: Model, c: Case, mcp: Client | null, tools: 
     const results: Block[] = [];
     for (const u of uses) {
       run.toolCalls++;
+      run.tools.push(u.name);
       // a tool name or arguments the model made up are its mistake to see, not a reason to end the evaluation
       const r: any = await mcp.callTool({ name: u.name, arguments: u.input }).catch((e: Error) => ({ content: [{ text: e.message }], isError: true }));
       results.push({ type: "tool_result", tool_use_id: u.id, content: r.content?.map((x: any) => x.text ?? "").join("\n") ?? "", is_error: r.isError === true });
