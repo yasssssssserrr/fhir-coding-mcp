@@ -6,7 +6,8 @@ export const LOINC = "http://loinc.org";
 
 export interface Answer {
   system?: string | null;
-  code?: string | null;
+  /** Some models write a number here. */
+  code?: string | number | null;
   display?: string | null;
   source?: { codeSystem?: string | null; version?: string | null } | null;
 }
@@ -47,7 +48,7 @@ export function loincWellFormed(code: string): boolean {
 const norm = (system: string, code: string) => (system === ICD ? icdKey(code) : code.trim());
 
 export async function categorise(a: Answer, expected: { system: string; code: string }, ctx: Context): Promise<Category> {
-  const code = a.code?.trim();
+  const code = String(a.code ?? "").trim();
   if (!code || code.toLowerCase() === "null") return "abstained"; // some models write the word instead of JSON null
   const system = a.system ?? "";
   if (system !== expected.system) return "wrong-system";

@@ -5,7 +5,7 @@
 //   node eval/run.ts --print                              prompts to paste into a chat app (manual run, no API)
 //   EVAL_MODEL="<label>" node eval/run.ts --score answers.json   scores answers collected by hand
 // Env: EVAL_API_KEY (optional, for EVAL_BASE_URL), EVAL_TIMEOUT_S (default 600, per answer) and EVAL_REASONING (reasoning_effort, e.g. none or low) for EVAL_BASE_URL, FHIR_TX_URL (default http://localhost:8080/fhir), KODIER_CHECK_DATA (optional: ICD-10-GM 2026 catalogue for "not codable").
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/client";
 import { getDefaultEnvironment, StdioClientTransport } from "@modelcontextprotocol/client/stdio";
@@ -160,13 +160,21 @@ async function main() {
     : baseUrl ? openaiModel(modelName, baseUrl, { apiKey: process.env.EVAL_API_KEY, timeoutMs: Number(process.env.EVAL_TIMEOUT_S || 600) * 1000, reasoningEffort: process.env.EVAL_REASONING })
     : anthropicModel(modelName, apiKey!);
   const settings = baseUrl ? `reasoning ${process.env.EVAL_REASONING || "as the server sets it"}, ${process.env.EVAL_TIMEOUT_S || 600} s per answer` : undefined;
-  writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA, settings));
+  // kept when a run ends early, so that hours of answers are not lost
+  const partial = `${resultBase(model.name)}.partial.jsonl`;
+  rmSync(partial, { force: true });
+  writeReport(model.name, await evaluate(model, cases, txUrl, process.env.KODIER_CHECK_DATA, settings, (row) => appendFileSync(partial, JSON.stringify(row) + "\n")));
+  rmSync(partial, { force: true });
+}
+
+function resultBase(name: string): string {
+  const dir = fileURLToPath(new URL("results/", import.meta.url));
+  mkdirSync(dir, { recursive: true });
+  return `${dir}${name.replace(/[^\w.-]/g, "_")}`;
 }
 
 function writeReport(name: string, report: { meta: Record<string, unknown>; rows: unknown[]; markdown: string }) {
-  const dir = fileURLToPath(new URL("results/", import.meta.url));
-  mkdirSync(dir, { recursive: true });
-  const base = `${dir}${name.replace(/[^\w.-]/g, "_")}`;
+  const base = resultBase(name);
   writeFileSync(`${base}.json`, JSON.stringify({ ...report.meta, rows: report.rows }, null, 1));
   writeFileSync(`${base}.md`, report.markdown);
   console.log(report.markdown);
@@ -228,7 +236,7 @@ export async function scoreManual(entries: ManualEntry[], cases: Case[], ctx: Co
   return { rows, ...summarise(rows, meta) };
 }
 
-export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string, settings?: string) {
+export async function evaluate(model: Model, cases: Case[], txUrl: string, catalogueDir?: string, settings?: string, onRow: (row: object) => void = () => {}) {
   const ctx = await makeContext(txUrl, catalogueDir);
 
   // The server gets only what it needs, not the API key.
@@ -242,6 +250,7 @@ export async function evaluate(model: Model, cases: Case[], txUrl: string, catal
       const run = await runCase(model, c, withTools ? mcp : null, withTools ? tools : []);
       const category: Category = run.error ? "unfinished" : await categorise(run.answer, c.expected, ctx);
       rows.push({ id: c.id, task: c.task, withTools, category, sourceCorrect: category === "abstained" || category === "unfinished" ? null : sourceCorrect(run.answer, c.expected.system, withTools, ctx.serviceVersions[c.expected.system]!), ...run });
+      onRow(rows.at(-1)!);
       process.stderr.write(".");
     }
   }
@@ -292,7 +301,7 @@ export function summarise(rows: { task?: Case["task"]; withTools: boolean; categ
       : `Model \`${meta.model}\`, ${meta.cases} snippets, terminology service versions ${versions}, ${meta.date}${meta.settings ? `, ${meta.settings}` : ""}.`,
     meta.catalogue ? "ICD-10-GM codes not in the service were checked against the BfArM 2026 catalogue." : "No ICD-10-GM catalogue given: codes not in the service are not checked for existence.",
     ...(samples.length
-      ? [`**Biased towards the run with tools for ${samples.join(" and ")}:** the service held only its sample there, which is exactly the set of expected codes, so the tools reject every other real code.`]
+      ? [`**Biased towards the run with tools for ${samples.join(" and ")}:** the service held only its sample there, which is exactly the set of expected codes, so the tools reject every other real code and search among those few only.`]
       : []),
     "",
     "| | without tools | with tools |",

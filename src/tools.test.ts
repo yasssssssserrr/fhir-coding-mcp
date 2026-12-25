@@ -47,6 +47,9 @@ const routes: Record<string, [number, unknown] | ((res: import("node:http").Serv
   ],
   [`/fhir/ValueSet/$expand?count=20&offset=0&url=https://example.org/unknown`]: [404, outcome("Unknown value set")],
   [`/fhir/ValueSet/$expand?count=20&offset=0&url=https://example.org/huge`]: [422, outcome("Expansion too large")],
+  // two pages of the value set of all ICD-10-GM codes
+  [`/fhir/ValueSet/$expand?count=5000&offset=0&url=http://fhir.de/ValueSet/bfarm/icd-10-gm`]: [200, { resourceType: "ValueSet", expansion: { total: 2, contains: [{ code: "E78.0", display: "Reine Hypercholesterinämie" }] } }],
+  [`/fhir/ValueSet/$expand?count=5000&offset=1&url=http://fhir.de/ValueSet/bfarm/icd-10-gm`]: [200, { resourceType: "ValueSet", expansion: { total: 2, contains: [{ code: "R80", display: "Isolierte Proteinurie" }] } }],
   [`/fhir/CodeSystem?url=https://example.org/broken`]: [500, outcome("boom")],
   [`/fhir/CodeSystem?url=https://example.org/html`]: (res) => res.writeHead(502, { "Content-Type": "text/html" }).end("<html>bad gateway</html>"),
   [`/fhir/CodeSystem?url=https://example.org/redirect`]: (res) => res.writeHead(302, { Location: "https://evil.example/" }).end(),
@@ -88,9 +91,9 @@ async function connect(txUrl = base) {
   };
 }
 
-test("lists the four terminology tools as read-only, without check_case when no catalogue is set", async () => {
+test("lists the five terminology tools as read-only, without check_case when no catalogue is set", async () => {
   const { tools } = await (await client()).listTools();
-  expect(tools.map((t) => t.name).sort()).toEqual(["expand_valueset", "lookup_code", "translate_code", "validate_code"]);
+  expect(tools.map((t) => t.name).sort()).toEqual(["expand_valueset", "lookup_code", "search_codes", "translate_code", "validate_code"]);
   expect(tools.every((t) => t.annotations?.readOnlyHint === true && t.outputSchema)).toBe(true);
 });
 
@@ -185,4 +188,12 @@ test("an unreachable backend is an error result", async () => {
   const r = await call("lookup_code", { system: LOINC, code: "4548-4" });
   expect(r.isError).toBe(true);
   expect(r.text).toContain("not reachable");
+});
+
+test("search_codes ranks by words over all pages; says so when a system cannot be searched", async () => {
+  const call = await connect();
+  expect(await call("search_codes", { system: ICD, text: "Proteinurie" })).toMatchObject({ isError: false, data: { searchable: true, concepts: [{ code: "R80", display: "Isolierte Proteinurie" }], source: { codeSystem: ICD } } });
+  expect(await call("search_codes", { system: ICD, text: "Beinbruch" })).toMatchObject({ isError: false, data: { searchable: true, concepts: [], message: expect.stringContaining("other words") } });
+  expect(await call("search_codes", { system: LOINC, text: "Glucose" })).toMatchObject({ isError: false, data: { searchable: false, concepts: [] } });
+  expect(await call("search_codes", { system: "http://snomed.info/sct", text: "Diabetes" })).toMatchObject({ isError: false, data: { searchable: false, source: null } });
 });

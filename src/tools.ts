@@ -1,7 +1,8 @@
-// The four terminology tools. Each answer cites where it came from; a code the server does not know is "not found", never a guess.
+// The five terminology tools. Each answer cites where it came from; a code the server does not know is "not found", never a guess.
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ok, safely } from "./result.ts";
+import { wordSearch, type Concept } from "./search.ts";
 import { outcomeText, param, type TxClient } from "./tx.ts";
 
 const canonical = z.url({ protocol: /^https?$/ }).max(300);
@@ -13,7 +14,55 @@ const source = z.object({ codeSystem: z.string(), version: z.string().nullable()
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false } as const;
 const NOT_SERVED = "This terminology server does not serve this code system, so the code cannot be checked here.";
 
+/** The value set of all codes per code system: LOINC's own implicit value set, and the one of the German base profiles. */
+const ALL_CODES: Record<string, string> = {
+  "http://loinc.org": "http://loinc.org/vs",
+  "http://fhir.de/CodeSystem/bfarm/icd-10-gm": "http://fhir.de/ValueSet/bfarm/icd-10-gm",
+};
+const PAGE = 5000;
+
 export function registerTerminologyTools(server: McpServer, tx: TxClient) {
+  const searches = new Map<string, (text: string) => Concept[]>();
+
+  /** Search over all codes of a system, or null when the server has no value set of them. Loaded once per process. */
+  async function searchOf(system: string) {
+    const url = ALL_CODES[system];
+    if (!url) return null;
+    if (!searches.has(system)) {
+      const concepts: Concept[] = [];
+      for (;;) {
+        const { status, body } = await tx.get("ValueSet/$expand", { url, count: PAGE, offset: concepts.length });
+        if (status === 404) return null;
+        const page = body?.expansion?.contains ?? [];
+        for (const c of page) concepts.push({ code: c.code, display: c.display ?? "" });
+        if (page.length === 0 || concepts.length >= (body.expansion.total ?? 0)) break;
+      }
+      searches.set(system, wordSearch(concepts));
+    }
+    return searches.get(system)!;
+  }
+
+  server.registerTool(
+    "search_codes",
+    {
+      title: "Search codes by text",
+      description:
+        "Finds codes by words of their display text, best match first. Use it when you do not know the code for certain, then choose from the results. " +
+        "ICD-10-GM texts are German; LOINC texts are English and name the substance, property and specimen, e.g. 'Glucose Mass/volume Blood'. Whole words only, no synonyms.",
+      inputSchema: z.object({ system, text: z.string().trim().min(3).max(300), count: z.number().int().min(1).max(50).default(10) }),
+      outputSchema: z.object({ searchable: z.boolean(), message: z.string().optional(), concepts: z.array(z.object({ code: z.string(), display: z.string() })), source }),
+      annotations: READ_ONLY,
+    },
+    safely(async ({ system, text, count }) => {
+      const src = await tx.codeSystem(system);
+      if (!src) return ok({ searchable: false, message: NOT_SERVED, concepts: [], source: null });
+      const search = await searchOf(system);
+      if (!search) return ok({ searchable: false, message: "This server cannot search this code system; lookup_code can still check a code.", concepts: [], source: src });
+      const concepts = search(text).slice(0, count);
+      return ok({ searchable: true, ...(concepts.length ? {} : { message: "No display text shares a word with this text. Try other words." }), concepts, source: src });
+    }),
+  );
+
   server.registerTool(
     "lookup_code",
     {

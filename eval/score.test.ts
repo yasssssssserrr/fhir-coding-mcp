@@ -33,6 +33,7 @@ test("categories keep invented codes apart from real codes outside the sample", 
   expect(await categorise({ system: ICD, code: "E11.9" }, icd, ctx)).toBe("outside-sample");
   expect(await categorise({ system: ICD, code: "N18.77" }, icd, { ...ctx, icdCatalogue: undefined })).toBe("outside-sample");
   const lab = exp(LOINC, "2339-0");
+  expect(await categorise({ system: LOINC, code: 24396 }, lab, ctx)).toBe("malformed");
   expect(await categorise({ system: LOINC, code: "2339-1" }, lab, ctx)).toBe("malformed");
   expect(await categorise({ system: LOINC, code: "2345-7" }, lab, ctx)).toBe("wrong-in-sample");
   expect(await categorise({ system: LOINC, code: "4548-4" }, lab, ctx)).toBe("outside-sample");

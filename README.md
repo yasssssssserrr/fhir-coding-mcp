@@ -16,6 +16,7 @@ All tools are read-only and return structured content with an output schema.
 |---|---|---|
 | `lookup_code` | `CodeSystem/$lookup` | `found`, display, `source` (code system URL and version) |
 | `validate_code` | `CodeSystem/$validate-code`, or `ValueSet/$validate-code` with `valueSet` | `valid`, the correct display, the server's message, `source` |
+| `search_codes` | `ValueSet/$expand` of all codes, once; then a word search in memory | `searchable`, the best matching codes with their display text, `source` |
 | `translate_code` | `ConceptMap/$translate` (also `reverse`) | matches with equivalence, code, display, the ConceptMap URL and its comment (the UCUM unit for the lab mappings) |
 | `expand_valueset` | `ValueSet/$expand` with `filter`, `count` (max 100), `offset` | `found`, total, concepts with system and version |
 | `check_case` | kodier-check's rules, locally | `plausible`, findings with rule id, severity, the item they concern, title and source |
@@ -111,7 +112,7 @@ node eval/release.ts C:/path/to/releases
 # then start fhir-terminology-service with TERMINOLOGY_RELEASE_DIR=C:/path/to/releases
 ```
 
-Codes that need another digit are left out, so the service reports them as not found. LOINC stays on the sample unless you add your own `loinc/Loinc.csv`. The report names every code system for which the bias remains and gives the exact matches for diagnoses and laboratory tests separately.
+The folder also gets the two value sets of all codes that `search_codes` reads (`http://fhir.de/ValueSet/bfarm/icd-10-gm` and `http://loinc.org/vs`); without them the tool answers `searchable: false`. Codes that need another digit are left out, so the service reports them as not found. LOINC stays on the sample unless you add your own `loinc/Loinc.csv`. The report names every code system for which the bias remains and gives the exact matches for diagnoses and laboratory tests separately.
 
 ### Run a local model
 
@@ -168,7 +169,7 @@ Unit tests run every tool against a mocked FHIR server (found, not found, unserv
 ## Limits
 
 - **Synthetic data only.** Not for clinical use, coding for billing, or any decision about a patient.
-- **Samples, not catalogues.** Out of the box the terminology service knows 29 LOINC and 21 ICD-10-GM codes. With those, the model can confirm or reject a code, but it cannot search ICD-10-GM or LOINC by text: the service has no whole-system value set or `$find-matches`. Give the service a licensed release to check real codes.
+- **Samples, not catalogues.** Out of the box the terminology service knows 29 LOINC and 21 ICD-10-GM codes. With those, the model can confirm or reject a code; `search_codes` needs a value set of all codes, which the service does not ship. It matches whole words of the display text only, with no synonyms or word stems. Give the service a licensed release to check real codes.
 - **`check_case` is only as good as kodier-check's rules**, which cite their sources and mark heuristics; see its [rule list](https://github.com/yasssssssserrr/kodier-check). They check one case at a time and do not group or price it.
 - **No authentication**, stdio only. The terminology service has no authentication either; run both locally.
 - The FHIR profile validator ([fhir-isik-mii-validator](https://github.com/yasssssssserrr/fhir-isik-mii-validator)) is not wrapped yet.

@@ -15,6 +15,12 @@ export function toClaml(codes: { code: string; title: string; terminal: boolean 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<ClaML version="2.0.0">\n${classes.join("\n")}\n</ClaML>\n`;
 }
 
+/** The value sets of all codes, which the search_codes tool reads. */
+export const ALL_CODES = [
+  { id: "icd-10-gm-all", url: "http://fhir.de/ValueSet/bfarm/icd-10-gm", system: "http://fhir.de/CodeSystem/bfarm/icd-10-gm" },
+  { id: "loinc-all", url: "http://loinc.org/vs", system: "http://loinc.org" },
+].map(({ system, ...v }) => ({ resourceType: "ValueSet", ...v, status: "active", compose: { include: [{ system }] } }));
+
 if (import.meta.main) {
   const [target, data] = [process.argv[2], process.env.KODIER_CHECK_DATA];
   if (!target || !data) throw new Error("Usage: KODIER_CHECK_DATA=<kodier-check>/public/data node eval/release.ts <folder>");
@@ -23,5 +29,7 @@ if (import.meta.main) {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `icd10gm${year}-terminal.xml`);
   writeFileSync(file, toClaml(codes));
+  mkdirSync(join(target, "valuesets"), { recursive: true });
+  for (const v of ALL_CODES) writeFileSync(join(target, "valuesets", `${v.id}.json`), JSON.stringify(v, null, 1));
   console.log(`${codes.filter((c: any) => c.terminal).length} codable codes written to ${file}`);
 }
